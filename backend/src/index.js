@@ -1,3 +1,4 @@
+
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -8,6 +9,7 @@ const compression = require('compression');
 const path = require('path');
 const fs = require('fs');
 const morgan = require('morgan');
+
 const connectDB = require('./config/db');
 const setupSocket = require('./socket/socketHandler');
 
@@ -25,6 +27,7 @@ const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:5173';
 
 const app = express();
 const server = http.createServer(app);
+
 const io = new Server(server, {
     cors: {
         origin: CLIENT_URL,
@@ -38,22 +41,25 @@ app.set('io', io);
 
 // Middleware
 app.use(helmet({
-    contentSecurityPolicy: false, // Set to false if you have trouble with cross-origin resources in dev/prod
+    contentSecurityPolicy: false,
 }));
+
 app.use(compression());
+
 app.use(
     cors({
         origin: CLIENT_URL,
         credentials: true,
     })
 );
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 // Static uploads (attachments)
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
-// Routes
+// API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/projects', projectRoutes);
 app.use('/api/tasks', taskRoutes);
@@ -62,28 +68,65 @@ app.use('/api/notifications', notificationRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {
-    res.json({ status: 'OK', time: new Date().toISOString() });
+    res.json({
+        status: 'OK',
+        time: new Date().toISOString()
+    });
 });
 
-// Serve static assets in production
+// Serve frontend in production
 if (process.env.NODE_ENV === 'production') {
-    // Set static folder
-    app.use(express.static(path.join(__dirname, '../../frontend/dist')));
 
-    app.get('*', (req, res) => {
-        res.sendFile(path.resolve(__dirname, '../../frontend', 'dist', 'index.html'));
+    const frontendPath = path.resolve(
+        __dirname,
+        '../../frontend/dist'
+    );
+
+    // 1. Serve frontend static files (JS, CSS, images)
+    app.use(express.static(frontendPath));
+
+    // 2. Handle unknown API routes
+    app.use('/api', (req, res) => {
+        res.status(404).json({
+            message: `API route ${req.originalUrl} not found`
+        });
     });
+
+    // 3. React frontend fallback
+    app.use((req, res, next) => {
+        if (req.method !== 'GET') {
+            return next();
+        }
+
+        res.sendFile(
+            path.join(frontendPath, 'index.html'),
+            (err) => {
+                if (err) next(err);
+            }
+        );
+    });
+
 } else {
+
     // 404 handler for development
     app.use((req, res) => {
-        res.status(404).json({ message: `Route ${req.originalUrl} not found` });
+        res.status(404).json({
+            message: `Route ${req.originalUrl} not found`
+        });
     });
+
 }
 
 // Global error handler
 app.use((err, req, res, next) => {
-    console.error(process.env.NODE_ENV === 'production' ? err.message : err.stack);
+    console.error(
+        process.env.NODE_ENV === 'production'
+            ? err.message
+            : err.stack
+    );
+
     const statusCode = res.statusCode === 200 ? 500 : res.statusCode;
+
     res.status(statusCode).json({
         message: err.message || 'Internal Server Error',
         stack: process.env.NODE_ENV === 'production' ? null : err.stack,
@@ -94,6 +137,7 @@ app.use((err, req, res, next) => {
 setupSocket(io);
 
 const PORT = process.env.PORT || 5000;
+
 server.listen(PORT, () => {
     console.log(`🚀 Server running on port ${PORT}`);
 });
