@@ -1,0 +1,10 @@
+@"
+node_modules
+.env
+.env.*
+!.env.example
+.git
+*.log
+uploads
+coverage
+"@ | Set-Content backend/.dockerignore
