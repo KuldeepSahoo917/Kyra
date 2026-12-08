@@ -1,23 +1,74 @@
 services:
-  app:
+  # React frontend served through Nginx
+  frontend:
     build:
-      context: .
+      context: ./frontend
       dockerfile: Dockerfile
+    container_name: kyra-frontend
     ports:
-      - "5001:5001"
-    environment:
-      - NODE_ENV=production
-      - MONGO_URI=mongodb://mongodb:27017/kyra
-      - PORT=5001
-      - JWT_SECRET=your_production_secret_key_change_me
-      - CLIENT_URL=http://localhost:5001
+      - "8080:80"
     depends_on:
-      - mongodb
+      - backend
+    restart: unless-stopped
+    networks:
+      - kyra-network
 
-  mongodb:
-    image: mongo:latest
+  # Node.js + Express + Socket.IO backend
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: kyra-backend
+
+    env_file:
+      - ./backend/.env
+
+    environment:
+      NODE_ENV: production
+      PORT: 5001
+      MONGO_URI: mongodb://mongodb:27017/kyra
+      CLIENT_URL: http://localhost:8080
+
     volumes:
-      - mongodb_data:/data/db
+      - kyra-uploads:/app/src/uploads
 
+    depends_on:
+      mongodb:
+        condition: service_healthy
+
+    restart: unless-stopped
+    networks:
+      - kyra-network
+
+  # MongoDB database
+  mongodb:
+    image: mongo:8.0
+    container_name: kyra-mongodb
+
+    volumes:
+      - kyra-mongodb-data:/data/db
+
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "db.adminCommand('ping').ok"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+    restart: unless-stopped
+    networks:
+      - kyra-network
+
+# Persistent storage
 volumes:
-  mongodb_data:
+  kyra-mongodb-data:
+  kyra-uploads:
+
+# Internal application network
+networks:
+  kyra-network:
+    driver: bridge
