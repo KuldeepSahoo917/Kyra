@@ -6,7 +6,7 @@ pipeline {
         stage('Checkout Verification') {
             steps {
                 echo 'Kyra CI/CD Pipeline Started!'
-                echo 'Jenkins is executing the pipeline.'
+                echo 'Source code retrieved from GitHub.'
             }
         }
 
@@ -17,14 +17,33 @@ pipeline {
                 sh 'ls -la frontend backend'
             }
         }
+
+        stage('Docker Verification') {
+            steps {
+                sh 'docker version'
+                sh 'docker ps'
+            }
+        }
+
+        stage('Build Frontend Image') {
+            steps {
+                sh 'docker build -t kyra-frontend-ci:${BUILD_NUMBER} -f frontend/Dockerfile frontend'
+            }
+        }
+
+        stage('Build Backend Image') {
+            steps {
+                sh 'docker build -t kyra-backend-ci:${BUILD_NUMBER} -f backend/Dockerfile backend'
+            }
+        }
     }
 
     post {
         success {
-            echo 'Kyra pipeline completed successfully!'
+            echo 'Kyra Docker images built successfully!'
         }
         failure {
-            echo 'Kyra pipeline failed. Check the console output.'
+            echo 'Pipeline failed. Check the console output.'
         }
     }
 }
