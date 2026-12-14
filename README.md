@@ -525,3 +525,361 @@ The focus is on understanding the purpose of each technology, its integration wi
 **Repository:** https://github.com/KuldeepSahoo917/Kyra
 
 **Project Status:** In Progress – AWS EC2 and Systems Manager configuration underway.
+# Phase 1 – EC2 Setup & Kyra Application Deployment
+
+## 1. Overview
+
+In this phase, we prepared an existing AWS EC2 instance for the Kyra DevOps project and successfully deployed the frontend and backend using Docker Compose.
+
+We also integrated AWS Systems Manager Parameter Store to manage application configuration and secrets securely, and configured MongoDB Atlas as the external database.
+
+### Objectives
+
+- Prepare an existing EC2 instance for application deployment.
+- Configure EC2 IAM permissions.
+- Enable AWS Systems Manager Session Manager.
+- Store application configuration and secrets in Parameter Store.
+- Configure MongoDB Atlas connectivity.
+- Containerize and deploy frontend and backend services.
+- Configure Nginx reverse proxy.
+- Verify application connectivity and health.
+
+---
+
+## 2. Infrastructure Details
+
+| Component | Configuration |
+|---|---|
+| Cloud Provider | AWS |
+| Region | ap-south-1 (Mumbai) |
+| EC2 Instance | m7i-flex.large |
+| Operating System | Ubuntu 26.04.1 LTS |
+| vCPUs | 2 |
+| RAM | 8 GiB |
+| Root EBS Volume | 30 GB |
+| Container Runtime | Docker Engine |
+| Container Orchestration | Docker Compose |
+| Database | MongoDB Atlas |
+| Configuration Management | AWS SSM Parameter Store |
+
+### Existing EC2 Instance
+
+Instead of creating another EC2 instance, we reused an existing instance to host the Kyra application and DevOps tools.
+
+This allowed us to reuse existing infrastructure and avoid unnecessary instance provisioning.
+
+---
+
+## 3. IAM Role Configuration
+
+Created and attached the following IAM role to EC2:
+
+**Role:** `Kyra-EC2-Management-Role`
+
+### Attached Policies
+
+1. `AmazonSSMManagedInstanceCore`
+   - Enables EC2 connectivity through AWS Systems Manager Session Manager.
+   - Allows management without requiring SSH access.
+
+2. `Kyra-ParameterStore-Read-Policy`
+   - Allows the EC2 instance to retrieve application parameters.
+   - Provides access to parameters under `/kyra/*`.
+
+### Parameter Store Permissions
+
+The custom policy grants:
+
+- `ssm:GetParameter`
+- `ssm:GetParameters`
+- `ssm:GetParametersByPath`
+
+The EC2 role has read-only Parameter Store access. Parameter creation and modification are performed through the AWS Console.
+
+**Security principle:** Application instances should receive only the IAM permissions required for their responsibilities.
+
+---
+
+## 4. AWS Systems Manager Parameter Store Integration
+
+Application configuration and sensitive values are stored centrally in AWS Systems Manager Parameter Store.
+
+### Parameter Structure
+
+All Kyra application parameters use the following naming convention:
+
+`/kyra/prod/`
+
+| Parameter | Type | Purpose |
+|---|---|---|
+| NODE_ENV | String | Application environment |
+| PORT | String | Backend application port |
+| MONGO_URI | SecureString | MongoDB Atlas connection URI |
+| JWT_SECRET | SecureString | JWT signing secret |
+| JWT_EXPIRE | String | JWT expiration configuration |
+| CLOUDINARY_CLOUD_NAME | String | Cloudinary account configuration |
+| CLOUDINARY_API_KEY | SecureString | Cloudinary API key |
+| CLOUDINARY_API_SECRET | SecureString | Cloudinary API secret |
+| CLIENT_URL | String | Frontend origin for CORS |
+
+### How Parameter Store Integration Works
+
+1. EC2 authenticates through its attached IAM role.
+2. AWS CLI retrieves parameters from Parameter Store.
+3. SecureString parameters are decrypted using authorized AWS permissions.
+4. A temporary backend environment file is generated.
+5. Docker Compose passes configuration to the backend container.
+6. The deployment script removes the temporary environment file.
+
+The backend continues using environment variables through `process.env`.
+
+**Important:** Removing the host environment file does not remove environment variables from an already running container. Access to the Docker daemon must therefore be restricted.
+
+---
+
+## 5. MongoDB Atlas Integration
+
+Instead of running MongoDB as another container on EC2, we configured MongoDB Atlas as the external database.
+
+### Configuration
+
+- MongoDB Atlas cluster created and configured separately.
+- Connection URI stored as an AWS SSM SecureString parameter.
+- EC2 public IP added to the Atlas Network Access IP Access List.
+
+### Network Access
+
+The EC2 public IP was added using a `/32` CIDR rule.
+
+This allows the EC2 instance to connect to Atlas without opening database access to every public IP address.
+
+**Why MongoDB Atlas?**
+
+- Reduces local EC2 memory and disk consumption.
+- Provides managed database infrastructure.
+- Separates application compute from database management.
+- Simplifies future migration to Kubernetes and EKS.
+
+---
+
+## 6. Docker Deployment Architecture
+
+The application is deployed using Docker Compose.
+
+### Application Components
+
+| Service | Technology | Port |
+|---|---|---|
+| Frontend | React + Nginx | 8081 (host) → 80 (container) |
+| Backend | Node.js + Express + Socket.IO | 5001 (internal) |
+| Database | MongoDB Atlas | External |
+
+### Request Flow
+
+```text
+                  Internet
+                     |
+                     |
+               EC2 Public IP
+                     |
+                  Port 8081
+                     |
+                     v
+              Frontend Container
+                  (Nginx)
+                     |
+              Reverse Proxy
+                     |
+                     v
+              Backend Container
+               (Node.js:5001)
+                     |
+                     |
+                     v
+               MongoDB Atlas
+```
+
+### Nginx Reverse Proxy
+
+Nginx serves the React frontend and forwards API requests to the backend container.
+
+The frontend communicates with the backend through relative API paths.
+
+This avoids hardcoding the EC2 public IP into the frontend application.
+
+### Docker Compose Changes
+
+The production Compose configuration includes:
+
+- Frontend service.
+- Backend service.
+- Internal Docker network.
+- Persistent uploads volume.
+
+The local MongoDB service was removed because the application uses MongoDB Atlas.
+
+---
+
+## 7. Jenkins Port Conflict Resolution
+
+The EC2 instance already had Jenkins running on port 8080.
+
+When starting the Kyra frontend, Docker reported a port binding conflict:
+
+`failed to bind host port 0.0.0.0:8080`
+
+We identified the existing Java process as Jenkins.
+
+Instead of stopping or modifying Jenkins, we changed the Kyra frontend host port.
+
+### Final Port Configuration
+
+| Service | Port |
+|---|---:|
+| Jenkins | 8080 |
+| Kyra Frontend | 8081 |
+| Kyra Backend | 5001 (internal) |
+
+This allowed both applications to run on the same EC2 instance without conflicting host ports.
+
+---
+
+## 8. Deployment Automation
+
+Created a deployment script:
+
+`deploy.sh`
+
+The script automates:
+
+1. Retrieving application parameters from AWS SSM.
+2. Decrypting authorized SecureString values.
+3. Generating a temporary backend environment file.
+4. Building Docker images.
+5. Starting containers using Docker Compose.
+6. Removing the temporary environment file through shell cleanup.
+
+### Deployment Command
+
+```bash
+bash deploy.sh
+```
+
+### Docker Compose Validation
+
+```bash
+docker compose -f docker-compose.prod.yml config --services
+```
+
+```bash
+docker compose -f docker-compose.prod.yml config --quiet
+```
+
+### Container Verification
+
+```bash
+docker ps
+```
+
+---
+
+## 9. Application Validation
+
+After deployment, we verified frontend and backend connectivity.
+
+### Backend Health Check Through Nginx
+
+```bash
+curl -i http://localhost:8081/api/health
+```
+
+Expected response:
+
+```json
+{
+  "status": "OK",
+  "time": "..."
+}
+```
+
+HTTP response:
+
+`200 OK`
+
+This confirmed that Nginx successfully forwarded the API request to the backend.
+
+### Frontend Health Check
+
+```bash
+curl -I http://localhost:8081
+```
+
+Expected response:
+
+`HTTP/1.1 200 OK`
+
+### Container Status
+
+```bash
+docker ps
+```
+
+Both application containers were confirmed running:
+
+- `kyra-frontend`
+- `kyra-backend`
+
+### Browser Access
+
+The Kyra application was also tested through the EC2 public IP:
+
+`http://52.66.186.16:8081`
+
+---
+
+## 10. Final Deployment Status
+
+| Task | Status |
+|---|---|
+| Existing EC2 instance prepared | Completed |
+| EC2 IAM role configured | Completed |
+| Systems Manager Session Manager | Completed |
+| AWS CLI installed | Completed |
+| Parameter Store integration | Completed |
+| MongoDB Atlas configured | Completed |
+| Docker Compose updated | Completed |
+| Frontend container deployed | Completed |
+| Backend container deployed | Completed |
+| Nginx reverse proxy verified | Completed |
+| Backend health endpoint verified | Completed |
+| Frontend HTTP response verified | Completed |
+| Browser application access tested | Completed |
+
+---
+
+## 11. Important Security Considerations
+
+- Never commit `.env` files or application secrets to GitHub.
+- Use IAM roles instead of hardcoded AWS access keys.
+- Store sensitive application configuration in SecureString parameters.
+- Keep the EC2 IAM role restricted to required SSM read permissions.
+- Restrict inbound EC2 security group rules to trusted source IPs wherever possible.
+- Do not expose the backend port publicly unless required.
+- Restrict access to the Docker daemon because it can expose container environment variables.
+- MongoDB Atlas should allow only trusted application sources.
+
+**Public IP consideration:** The current EC2 public IP is not an Elastic IP. If it changes after stopping and starting the instance, update the Atlas IP access list and the `CLIENT_URL` SSM parameter.
+
+---
+
+## 12. Outcome
+
+Successfully deployed the Kyra MERN application on an existing AWS EC2 instance using Docker Compose.
+
+Integrated AWS Systems Manager Parameter Store for centralized configuration and secrets management, configured MongoDB Atlas as the external database, and validated frontend-to-backend communication through Nginx.
+
+The EC2 environment is now prepared for the next stage of the project: Jenkins-based CI/CD automation and integration of DevOps security and monitoring tools.
+
+---
+
+**Next Phase:** Jenkins CI/CD Pipeline Setup on EC2.
