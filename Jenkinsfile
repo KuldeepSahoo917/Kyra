@@ -3,6 +3,7 @@ pipeline {
     agent any
 
     stages {
+
         stage('Checkout Verification') {
             steps {
                 echo 'Kyra CI/CD Pipeline Started!'
@@ -17,12 +18,33 @@ pipeline {
                 sh 'ls -la frontend backend'
             }
         }
+
+        stage('SonarQube Code Analysis') {
+            steps {
+                script {
+                    def scannerHome = tool 'SonarScanner'
+
+                    withSonarQubeEnv('SonarQube') {
+                        sh "${scannerHome}/bin/sonar-scanner"
+                    }
+                }
+            }
+        }
+
+        stage('Quality Gate') {
+            steps {
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
     }
 
     post {
         success {
             echo 'Kyra pipeline completed successfully!'
         }
+
         failure {
             echo 'Kyra pipeline failed. Check the console output.'
         }
