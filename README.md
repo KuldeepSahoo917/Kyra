@@ -1116,3 +1116,4 @@ This phase establishes the CI and security-scanning foundation for the next infr
 **Project:** Kyra – DevOps CI/CD Implementation  
 **Phase:** Jenkins CI/CD Pipeline Setup on AWS EC2  
 **Status:** Completed
+**Next Phase:** Terraform Setup.
