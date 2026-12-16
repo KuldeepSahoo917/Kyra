@@ -883,3 +883,236 @@ The EC2 environment is now prepared for the next stage of the project: Jenkins-b
 ---
 
 **Next Phase:** Jenkins CI/CD Pipeline Setup on EC2.
+# Phase 2: Jenkins CI/CD Pipeline, Sonarqube & Trivy Setup
+
+## 1. Overview
+
+Configured a Jenkins-based CI/CD pipeline on an AWS EC2 instance to automate code quality analysis, Docker image builds, and container vulnerability scanning for the Kyra application.
+
+Integrated SonarQube for static code analysis and Trivy for Docker image security scanning.
+
+## 2. Infrastructure Details
+
+| Component | Configuration |
+|---|---|
+| Cloud Provider | AWS |
+| Compute | EC2 (`m7i-flex.large`) |
+| Operating System | Ubuntu 26.04 LTS |
+| Region | ap-south-1 |
+| Access Management | AWS Systems Manager (SSM) |
+| CI/CD Tool | Jenkins 2.580.3 |
+| Java | OpenJDK 21 |
+| Container Runtime | Docker |
+| Code Quality | SonarQube Community |
+| Security Scanner | Trivy 0.77.0 |
+
+## 3. Jenkins Installation and Configuration
+
+- Installed Jenkins directly on the EC2 instance using the official APT repository.
+- Configured Jenkins as a systemd service.
+- Accessed Jenkins through port `8080`.
+- Installed and configured the required Jenkins plugins.
+- Configured Git integration for source code management.
+- Created a Jenkins Pipeline job named `Kyra-CI-CD`.
+- Configured Pipeline Script from SCM using the GitHub repository.
+
+**GitHub Repository:**  
+https://github.com/KuldeepSahoo917/Kyra
+
+**Branch:** `main`
+
+**Pipeline Script:** `Jenkinsfile`
+
+## 4. SonarQube Integration
+
+Deployed SonarQube Community Edition using Docker Compose with PostgreSQL as its database.
+
+### Configuration
+
+- Deployed SonarQube on port `9000`.
+- Configured PostgreSQL 16 for persistent database storage.
+- Created a SonarQube project named `Kyra`.
+- Generated a SonarQube authentication token.
+- Stored the token securely in Jenkins Credentials.
+- Configured SonarQube Server and SonarScanner under Jenkins System Configuration and Tools.
+- Added `sonar-project.properties` to the project root.
+- Configured a Jenkins webhook for Quality Gate integration.
+
+### Pipeline Integration
+
+Used the following Jenkins mechanisms:
+
+- `withSonarQubeEnv()` to connect Jenkins with SonarQube.
+- `waitForQualityGate()` to wait for the analysis result.
+- `abortPipeline: true` to stop the pipeline if the Quality Gate fails.
+
+## 5. Trivy Installation and Configuration
+
+Installed Trivy on the EC2 host using the official Aqua Security APT repository.
+
+### Configuration
+
+- Installed Trivy 0.77.0.
+- Downloaded and refreshed the vulnerability database.
+- Verified Trivy execution using the Jenkins Linux user.
+- Confirmed Jenkins had Docker group permissions.
+
+### Manual Image Scanning
+
+Scanned both Kyra Docker images:
+
+```bash
+trivy image --scanners vuln --severity HIGH,CRITICAL kyra-backend:latest
+
+trivy image --scanners vuln --severity HIGH,CRITICAL kyra-frontend:latest
+```
+
+### Initial Vulnerability Results
+
+| Docker Image | HIGH | CRITICAL | Total |
+|---|---:|---:|---:|
+| kyra-backend:latest | 5 | 4 | 9 |
+| kyra-frontend:latest | 3 | 0 | 3 |
+| **Total** | **8** | **4** | **12** |
+
+These findings represent the initial security scan baseline. Application dependency remediation is outside the scope of this phase.
+
+## 6. Docker Compose Configuration
+
+Updated `docker-compose.prod.yml` with explicit Docker image tags.
+
+Backend:
+
+```yaml
+backend:
+  build:
+    context: ./backend
+    dockerfile: Dockerfile
+  image: kyra-backend:latest
+```
+
+Frontend:
+
+```yaml
+frontend:
+  build:
+    context: ./frontend
+    dockerfile: Dockerfile
+  image: kyra-frontend:latest
+```
+
+Removed the obsolete backend `.env` file reference because production configuration is intended to come from AWS Systems Manager Parameter Store.
+
+**Note:** Parameter Store retrieval and runtime injection must be configured in the deployment workflow. Removing `env_file` alone does not inject the parameters into containers.
+
+## 7. Jenkins CI/CD Pipeline
+
+The pipeline is defined in the root-level `Jenkinsfile`.
+
+### Pipeline Stages
+
+| Stage | Description |
+|---|---|
+| Checkout Verification | Verifies Jenkins pipeline execution. |
+| Verify Project Structure | Checks repository and application directories. |
+| SonarQube Code Analysis | Performs static code analysis. |
+| Quality Gate | Checks the SonarQube Quality Gate result. |
+| Build Docker Images | Builds backend and frontend images using Docker Compose. |
+| Trivy Security Scan | Scans both images for HIGH and CRITICAL vulnerabilities. |
+
+### Pipeline Execution Flow
+
+```text
+GitHub Repository
+       |
+       v
+     Jenkins
+       |
+       v
+Checkout Verification
+       |
+       v
+Verify Project Structure
+       |
+       v
+SonarQube Code Analysis
+       |
+       v
+   Quality Gate
+       |
+       v
+ Build Docker Images
+       |
+       v
+ Trivy Security Scan
+       |
+       v
+  Pipeline Complete
+```
+
+## 8. Jenkinsfile Highlights
+
+Docker image build:
+
+```groovy
+stage('Build Docker Images') {
+    steps {
+        sh 'docker compose -f docker-compose.prod.yml build backend frontend'
+    }
+}
+```
+
+Trivy vulnerability scanning:
+
+```groovy
+stage('Trivy Security Scan') {
+    steps {
+        sh 'trivy image --scanners vuln --severity HIGH,CRITICAL kyra-backend:latest'
+        sh 'trivy image --scanners vuln --severity HIGH,CRITICAL kyra-frontend:latest'
+    }
+}
+```
+
+The current configuration reports HIGH and CRITICAL vulnerabilities without automatically failing the pipeline solely because findings exist.
+
+## 9. Git Contributions
+
+Changes were committed separately to maintain a clear Git history.
+
+| Commit | Description |
+|---|---|
+| `84e9f55` | Integrate Trivy security scanning into Jenkins pipeline |
+| `aae3809` | Update production Docker Compose configuration |
+
+Both commits were pushed successfully to the `main` branch.
+
+## 10. Final Verification
+
+Successfully executed the `Kyra-CI-CD` Jenkins pipeline.
+
+Verified:
+
+- Jenkins successfully retrieved the pipeline from GitHub.
+- SonarQube code analysis executed successfully.
+- Quality Gate passed.
+- Docker images were built successfully.
+- Trivy scanned the backend and frontend images.
+- The complete Jenkins pipeline finished successfully.
+
+## 11. Outcome
+
+Established an automated CI pipeline integrating:
+
+- Jenkins for pipeline orchestration.
+- SonarQube for static code analysis.
+- Docker for container image builds.
+- Trivy for container vulnerability scanning.
+- GitHub for source code management.
+
+This phase establishes the CI and security-scanning foundation for the next infrastructure automation and deployment stages of the Kyra DevOps project.
+
+---
+
+**Project:** Kyra – DevOps CI/CD Implementation  
+**Phase:** Jenkins CI/CD Pipeline Setup on AWS EC2  
+**Status:** Completed
