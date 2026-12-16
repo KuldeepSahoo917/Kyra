@@ -6,7 +6,7 @@ services:
       dockerfile: Dockerfile
     container_name: kyra-frontend
     ports:
-      - "8080:80"
+      - "8081:80"
     depends_on:
       - backend
     restart: unless-stopped
@@ -19,53 +19,16 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: kyra-backend
-
     env_file:
       - ./backend/.env
-
-    environment:
-      NODE_ENV: production
-      PORT: 5001
-      MONGO_URI: mongodb://mongodb:27017/kyra
-      CLIENT_URL: http://localhost:8080
-
     volumes:
       - kyra-uploads:/app/src/uploads
-
-    depends_on:
-      mongodb:
-        condition: service_healthy
-
-    restart: unless-stopped
-    networks:
-      - kyra-network
-
-  # MongoDB database
-  mongodb:
-    image: mongo:8.0
-    container_name: kyra-mongodb
-
-    volumes:
-      - kyra-mongodb-data:/data/db
-
-    healthcheck:
-      test:
-        - CMD
-        - mongosh
-        - --quiet
-        - --eval
-        - "db.adminCommand('ping').ok"
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
     restart: unless-stopped
     networks:
       - kyra-network
 
 # Persistent storage
 volumes:
-  kyra-mongodb-data:
   kyra-uploads:
 
 # Internal application network
