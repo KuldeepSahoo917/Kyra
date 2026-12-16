@@ -50,3 +50,4 @@ volumes:
   sonarqube_extensions:
   sonarqube_logs:
   sonarqube_db:
+
