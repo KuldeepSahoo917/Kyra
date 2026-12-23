@@ -36,7 +36,7 @@ variable "instance_type" {
 variable "desired_nodes" {
   description = "Desired number of worker nodes"
   type        = number
-  default     = 2
+  default     = 3
 }
 
 variable "min_nodes" {
@@ -48,7 +48,7 @@ variable "min_nodes" {
 variable "max_nodes" {
   description = "Maximum number of worker nodes"
   type        = number
-  default     = 2
+  default     = 3
 }
 
 variable "kubernetes_version" {
