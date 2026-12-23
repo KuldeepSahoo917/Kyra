@@ -7,4 +7,4 @@ data:
   NODE_ENV: "production"
   PORT: "5001"
   JWT_EXPIRE: "7d"
-  CLIENT_URL: "TEMPORARY"
+  CLIENT_URL: "http://k8s-kyra-kyraingr-8796a86184-1907076035.ap-south-1.elb.amazonaws.com"
