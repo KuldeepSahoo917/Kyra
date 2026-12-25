@@ -1117,3 +1117,862 @@ This phase establishes the CI and security-scanning foundation for the next infr
 **Phase:** Jenkins CI/CD Pipeline Setup on AWS EC2  
 **Status:** Completed
 **Next Phase:** Terraform Setup.
+
+# Kyra – Terraform Setup (AWS EKS Infrastructure)
+
+## 1. Overview
+
+This phase of the Kyra DevOps project focuses on provisioning cloud infrastructure on AWS using **Terraform (Infrastructure as Code)**.
+
+Instead of manually creating AWS resources through the AWS Management Console, Terraform is used to define, provision, manage, and destroy the infrastructure.
+
+The primary objective was to create a production-style Kubernetes environment using Amazon EKS, supported by a custom VPC, public and private subnets, networking components, IAM roles, and managed Kubernetes nodes.
+
+### Objectives
+
+- Automate AWS infrastructure provisioning using Terraform.
+- Create a custom VPC with public and private subnets across multiple Availability Zones.
+- Deploy an Amazon EKS cluster.
+- Configure managed Kubernetes worker nodes.
+- Implement IAM roles and EKS access management.
+- Configure Kubernetes networking add-ons.
+- Store Terraform state remotely in Amazon S3.
+- Implement remote state locking.
+- Follow a modular and maintainable Terraform project structure.
+- Support infrastructure destruction and recreation through Terraform.
+
+---
+
+## 2. Technology Stack
+
+| Technology | Purpose |
+|---|---|
+| AWS | Cloud infrastructure |
+| Terraform | Infrastructure as Code |
+| Amazon VPC | Network isolation |
+| Amazon EC2 | Kubernetes worker nodes |
+| Amazon EKS | Managed Kubernetes control plane |
+| Amazon S3 | Remote Terraform state |
+| AWS IAM | Identity and access management |
+| NAT Gateway | Outbound internet connectivity for private subnets |
+| Internet Gateway | Internet connectivity for public subnets |
+| AWS CLI | AWS resource management |
+| kubectl | Kubernetes cluster management |
+
+### Versions and environment
+
+- AWS Region: `ap-south-1` (Mumbai)
+- AWS Account: `001800893431`
+- Terraform: 1.17.3
+- AWS Provider: 6.75.0
+- EKS Kubernetes version: 1.37 (at the time of the deployment)
+- EC2 operating system: Ubuntu 26.04.1 LTS
+- Terraform execution environment: AWS EC2 instance
+
+---
+
+## 3. AWS Account and IAM Configuration
+
+Terraform was configured to use a dedicated IAM execution role instead of using AWS root-user credentials.
+
+### IAM roles
+
+**1. Kyra-EC2-Management-Role**
+
+This role is attached to the EC2 instance hosting the DevOps tools.
+
+It provides the instance with AWS permissions for its management and automation activities.
+
+**2. Kyra-Terraform-Execution-Role**
+
+Terraform assumes this role through an AWS CLI profile named:
+
+`kyra-terraform`
+
+This separates Terraform infrastructure-management permissions from the EC2 instance's default IAM role.
+
+### AWS identity verification
+
+The following command was used to verify the identity assumed by Terraform:
+
+```bash
+aws sts get-caller-identity --profile kyra-terraform
+```
+
+Expected assumed-role identity:
+
+```text
+arn:aws:sts::001800893431:assumed-role/Kyra-Terraform-Execution-Role/KyraTerraformSession
+```
+
+### Important IAM lessons
+
+During implementation, some permission errors were encountered.
+
+Examples included:
+
+- `eks:CreateAccessEntry`
+- `iam:GetRole`
+- `eks:DescribeUpdate`
+- `ec2:DescribeVpcPeeringConnections`
+- `elasticloadbalancing:DescribeLoadBalancers`
+
+The missing permissions were identified through AWS error messages and addressed where required for provisioning.
+
+**Best practice:** Grant only the permissions required for the Terraform operations being performed. Avoid unnecessarily broad IAM policies.
+
+---
+
+## 4. Terraform Remote Backend Configuration
+
+Terraform normally stores its state locally in a `terraform.tfstate` file.
+
+For this project, we configured an S3 remote backend so infrastructure state could be stored centrally in AWS.
+
+### S3 backend details
+
+| Configuration | Value |
+|---|---|
+| Backend | Amazon S3 |
+| Bucket | `kyra-terraform-state-001800893431-ap-south-1` |
+| State key | `kyra/eks/terraform.tfstate` |
+| Region | `ap-south-1` |
+| AWS profile | `kyra-terraform` |
+| State locking | S3 native lock file |
+
+### Why remote state?
+
+Remote state provides:
+
+- Centralized infrastructure state management.
+- Persistence outside the EC2 instance.
+- Easier recovery if the local environment is lost.
+- A foundation for team-based Terraform workflows.
+- Better coordination between Terraform operations.
+
+### State locking
+
+We enabled:
+
+```hcl
+use_lockfile = true
+```
+
+Terraform uses an S3 lock file to prevent simultaneous operations from modifying the same state.
+
+This is important because running multiple Terraform operations against the same state can cause inconsistencies.
+
+### Important distinction
+
+The S3 backend is separate from the infrastructure managed by the Terraform configuration.
+
+Destroying the EKS infrastructure does not automatically delete the S3 bucket containing the Terraform state.
+
+We intentionally keep the backend separate so the state can be reused when rebuilding the infrastructure.
+
+---
+
+## 5. Terraform Project Structure
+
+The Terraform configuration was organized into multiple files based on resource responsibilities.
+
+```text
+Kyra/
+│
+└── EKS_TERRAFORM/
+    │
+    ├── providers.tf
+    ├── variables.tf
+    ├── network.tf
+    ├── cluster.tf
+    ├── nodegroup.tf
+    ├── access.tf
+    ├── addons.tf
+    ├── iam.tf
+    ├── outputs.tf
+    │
+    ├── iam/
+    │   └── IAM policy documents
+    │
+    ├── .terraform.lock.hcl
+    └── README.md
+```
+
+Terraform also generates local working files and directories during initialization, such as `.terraform/` and saved plan files.
+
+### File responsibilities
+
+| File | Responsibility |
+|---|---|
+| `providers.tf` | AWS provider, region, profile and S3 backend configuration |
+| `variables.tf` | Input variables used throughout Terraform |
+| `network.tf` | VPC, subnets, route tables, Internet Gateway and NAT Gateway |
+| `cluster.tf` | EKS cluster and control-plane configuration |
+| `nodegroup.tf` | Managed Kubernetes worker node group |
+| `access.tf` | EKS access entries and access-policy associations |
+| `addons.tf` | EKS cluster add-ons |
+| `iam.tf` | IAM roles and policy attachments |
+| `outputs.tf` | Important infrastructure outputs |
+| `iam/` | Supporting IAM policy documents |
+| `.terraform.lock.hcl` | Provider dependency version and checksum information |
+
+The configuration is separated into files to make infrastructure management easier and more maintainable.
+
+---
+
+## 6. VPC and Network Architecture
+
+We created a custom VPC for the Kyra EKS environment.
+
+### VPC configuration
+
+| Configuration | Value |
+|---|---|
+| VPC name | `kyra-eks-vpc` |
+| CIDR block | `10.0.0.0/16` |
+| Region | `ap-south-1` |
+| Availability Zones | `ap-south-1a`, `ap-south-1b` |
+| Public subnets | 2 |
+| Private subnets | 2 |
+
+### Subnet configuration
+
+| Subnet | Availability Zone | CIDR |
+|---|---|---|
+| Public Subnet 1 | ap-south-1a | `10.0.1.0/24` |
+| Public Subnet 2 | ap-south-1b | `10.0.2.0/24` |
+| Private Subnet 1 | ap-south-1a | `10.0.11.0/24` |
+| Private Subnet 2 | ap-south-1b | `10.0.12.0/24` |
+
+### Public subnets
+
+Public subnets are used for resources that need direct internet-facing connectivity.
+
+They are configured with:
+
+- Internet Gateway connectivity.
+- Public route table.
+- Public IP assignment on instance launch.
+- Kubernetes load-balancer discovery tags.
+
+The public subnet tags include:
+
+```text
+kubernetes.io/role/elb = 1
+```
+
+These tags help the AWS Load Balancer Controller identify public subnets when provisioning internet-facing load balancers.
+
+### Private subnets
+
+Private subnets are used for internal infrastructure, especially Kubernetes worker nodes.
+
+They are configured with:
+
+- Private route table.
+- Outbound internet connectivity through NAT Gateway.
+- No direct inbound internet access through an Internet Gateway.
+- Kubernetes internal load-balancer discovery tags.
+
+The private subnet tags include:
+
+```text
+kubernetes.io/role/internal-elb = 1
+```
+
+### Internet Gateway
+
+An Internet Gateway was created and attached to the VPC.
+
+Its purpose is to provide internet connectivity to resources in public subnets through their route table.
+
+### NAT Gateway
+
+A NAT Gateway was configured in the public network.
+
+It allows resources in private subnets to initiate outbound internet connections without exposing them directly to inbound internet traffic.
+
+For example, Kubernetes worker nodes can download container images and access required external services.
+
+An Elastic IP was allocated for the NAT Gateway.
+
+**Cost consideration:** NAT Gateways have hourly and data-processing charges. They can become a significant expense in a learning environment.
+
+### Network traffic flow
+
+```text
+                       Internet
+                           |
+                           |
+                   Internet Gateway
+                           |
+                           |
+                 Public Subnet Network
+                           |
+                    NAT Gateway
+                           |
+                  Private Subnet Network
+                           |
+                    EKS Worker Nodes
+                           |
+                      Kubernetes
+```
+
+---
+
+## 7. Amazon EKS Cluster Setup
+
+After creating the VPC and networking components, we provisioned an Amazon EKS cluster.
+
+### EKS configuration
+
+| Configuration | Value |
+|---|---|
+| Cluster name | `kyra-eks` |
+| Region | `ap-south-1` |
+| Kubernetes version | `1.37` |
+| VPC | Kyra custom VPC |
+| Networking | Public and private subnets |
+| Cluster IAM role | `kyra-eks-cluster-role` |
+
+Amazon EKS manages the Kubernetes control plane.
+
+The control plane is responsible for:
+
+- Kubernetes API operations.
+- Scheduling workloads.
+- Managing cluster state.
+- Coordinating Kubernetes resources.
+- Maintaining the Kubernetes control-plane components.
+
+The control plane is managed by AWS rather than manually hosted on our EC2 instance.
+
+### Why EKS?
+
+EKS reduces the operational overhead of managing Kubernetes control-plane infrastructure.
+
+We can focus on deploying and managing workloads while AWS manages the control plane.
+
+---
+
+## 8. IAM Roles for EKS
+
+Two primary IAM roles were configured for the EKS infrastructure.
+
+### EKS Cluster IAM Role
+
+Role name:
+
+`kyra-eks-cluster-role`
+
+Purpose:
+
+- Allows the EKS service to manage cluster-related AWS resources.
+- Provides the required permissions for EKS control-plane operations.
+
+### EKS Node IAM Role
+
+Role name:
+
+`kyra-eks-node-role`
+
+Purpose:
+
+- Allows Kubernetes worker nodes to communicate with AWS services.
+- Provides permissions required by worker nodes.
+- Supports ECR image retrieval and worker-node functionality.
+
+### Policy attachments
+
+The Terraform configuration included the following managed policies:
+
+- `AmazonEKSClusterPolicy`
+- `AmazonEKS_CNI_Policy`
+- `AmazonEC2ContainerRegistryReadOnly`
+- `AmazonEKSWorkerNodePolicy`
+
+The policies are attached according to their respective role responsibilities.
+
+---
+
+## 9. EKS Managed Node Group
+
+After provisioning the EKS cluster, we configured an EKS managed node group.
+
+### Node group configuration
+
+| Configuration | Value |
+|---|---|
+| Node group name | `kyra-eks-node-group` |
+| Instance type | `t3.small` in the later configuration |
+| Nodes | 3 in the later observed configuration |
+| Subnets | Private subnets |
+| IAM role | `kyra-eks-node-role` |
+| Cluster | `kyra-eks` |
+
+The initial configuration used `t3.medium` instances. We later changed to `t3.small` to reduce infrastructure costs.
+
+We also increased the node count during the project.
+
+### Why private worker nodes?
+
+Worker nodes should not require direct public internet exposure.
+
+Private placement provides:
+
+- Reduced public attack surface.
+- Internal communication with the cluster.
+- Outbound internet access through NAT Gateway.
+- A more production-oriented network design.
+
+### Managed node group benefits
+
+- AWS manages node-group provisioning.
+- Simplified node replacement.
+- Integration with EKS.
+- Easier scaling and lifecycle management.
+
+---
+
+## 10. EKS Cluster Add-ons
+
+We configured the following EKS add-ons:
+
+### CoreDNS
+
+CoreDNS provides DNS-based service discovery within Kubernetes.
+
+It allows pods to resolve Kubernetes services and internal DNS records.
+
+### kube-proxy
+
+kube-proxy manages Kubernetes Service networking rules on worker nodes.
+
+It helps route network traffic to the correct backend pods.
+
+### VPC CNI
+
+The Amazon VPC CNI plugin provides Kubernetes pod networking using AWS VPC networking.
+
+It allows pods to receive IP addresses from the VPC network.
+
+### Pod Identity Agent
+
+The EKS Pod Identity Agent was also installed during the cluster setup work to support AWS Pod Identity integrations.
+
+Note: The three add-ons above were explicitly present in the Terraform-managed add-on configuration. The Pod Identity Agent was installed separately.
+
+---
+
+## 11. EKS Access Management
+
+We configured EKS access entries and access-policy associations.
+
+### Terraform administrator access
+
+The Terraform execution role was registered as an EKS access entry.
+
+Its IAM identity was associated with the EKS cluster-admin access policy.
+
+This enabled the Terraform execution identity to administer the cluster.
+
+The configuration included:
+
+- EKS access entry.
+- EKS access-policy association.
+- Cluster-admin permissions for the Terraform execution role.
+
+This is an important part of EKS authentication and authorization.
+
+### Configure kubectl
+
+After creating the cluster, we configured local Kubernetes access using:
+
+```bash
+aws eks update-kubeconfig \
+  --region ap-south-1 \
+  --name kyra-eks \
+  --profile kyra-terraform
+```
+
+Verify cluster connectivity:
+
+```bash
+kubectl get nodes
+```
+
+Check system pods:
+
+```bash
+kubectl get pods -n kube-system
+```
+
+Check add-ons:
+
+```bash
+aws eks list-addons \
+  --cluster-name kyra-eks \
+  --region ap-south-1 \
+  --profile kyra-terraform
+```
+
+---
+
+## 12. Terraform Workflow
+
+The infrastructure was managed using the standard Terraform workflow.
+
+### Step 1: Initialize Terraform
+
+```bash
+cd ~/Kyra/EKS_TERRAFORM
+
+terraform init
+```
+
+This initializes the Terraform working directory, configures the S3 backend, and downloads the required provider.
+
+### Step 2: Format configuration files
+
+```bash
+terraform fmt -recursive
+```
+
+This formats Terraform configuration files consistently.
+
+### Step 3: Validate configuration
+
+```bash
+terraform validate
+```
+
+This checks the Terraform configuration for syntax and structural errors.
+
+### Step 4: Generate execution plan
+
+```bash
+terraform plan -out=tfplan
+```
+
+Terraform compares the desired infrastructure configuration with the existing infrastructure and generates an execution plan.
+
+### Step 5: Review the plan
+
+Before applying, inspect the proposed changes.
+
+For example:
+
+```bash
+terraform show tfplan
+```
+
+The plan should be reviewed carefully before provisioning resources.
+
+### Step 6: Apply infrastructure
+
+```bash
+terraform apply tfplan
+```
+
+Terraform provisions the resources defined in the execution plan.
+
+### Step 7: Inspect managed resources
+
+```bash
+terraform state list
+```
+
+This displays the resources tracked in Terraform state.
+
+### Step 8: Check outputs
+
+```bash
+terraform output
+```
+
+This displays the outputs defined in `outputs.tf`.
+
+---
+
+## 13. Terraform Outputs
+
+The project exposed important infrastructure information through Terraform outputs.
+
+The outputs included:
+
+| Output | Description |
+|---|---|
+| `eks_cluster_name` | EKS cluster name |
+| `eks_node_group_name` | Managed node group name |
+| `public_subnet_ids` | Public subnet identifiers |
+| `terraform_execution_identity` | Terraform assumed-role identity |
+| `vpc_id` | VPC identifier |
+
+Outputs make it easier to retrieve resource information without manually searching through the AWS Console.
+
+---
+
+## 14. Successful Infrastructure Provisioning
+
+During the initial successful Terraform deployment, the execution completed with:
+
+```text
+Apply complete! Resources: 27 added, 0 changed, 0 destroyed.
+```
+
+The following resources were successfully provisioned:
+
+- Custom VPC.
+- Public and private subnets.
+- Internet Gateway.
+- NAT Gateway.
+- Elastic IP.
+- Route tables and associations.
+- EKS cluster.
+- EKS managed node group.
+- IAM roles.
+- IAM policy attachments.
+- EKS access entry.
+- EKS access-policy association.
+- EKS add-ons.
+
+The EKS cluster and managed node group both reported:
+
+```text
+ACTIVE
+```
+
+The Kubernetes nodes were subsequently verified through `kubectl`.
+
+---
+
+## 15. Issues Encountered and Resolutions
+
+### Issue 1: Missing IAM permissions
+
+**Problem:** Terraform encountered access-denied errors when creating EKS access entries and checking IAM roles.
+
+**Resolution:** Identified the missing IAM permissions and updated the execution-role permissions where required.
+
+**Learning:** Terraform needs permissions for both resource creation and supporting AWS API operations.
+
+### Issue 2: EKS node group creation
+
+**Problem:** The EKS cluster was created successfully, but the node group was initially missing from the cluster.
+
+**Resolution:** Corrected the required IAM permissions and completed the managed node group provisioning.
+
+**Learning:** EKS cluster creation and node group creation are separate operations.
+
+### Issue 3: EKS node count and instance cost
+
+**Problem:** The original node configuration used `t3.medium`.
+
+**Resolution:** Changed the instance type to `t3.small` and later increased the node count.
+
+**Learning:** Infrastructure sizing should balance application requirements and cloud costs.
+
+### Issue 4: EKS access configuration
+
+**Problem:** Kubernetes administration required an authorized IAM identity.
+
+**Resolution:** Configured EKS access entries and associated the Terraform execution role with the cluster-admin access policy.
+
+**Learning:** AWS IAM authentication and Kubernetes authorization must work together.
+
+### Issue 5: Terraform state locking
+
+**Problem:** After an interrupted Terraform operation, a subsequent plan failed with an S3 state-lock error.
+
+**Resolution:** Checked for active Terraform processes before attempting to release the stale lock.
+
+The original Terraform process eventually stopped, and the lock file was no longer present in S3.
+
+**Learning:** Never force-unlock a Terraform state while another Terraform operation is still running.
+
+### Issue 6: VPC destruction blocked by an ALB
+
+**Problem:** During infrastructure cleanup, public subnets and VPC deletion remained pending.
+
+Two network interfaces were identified as belonging to the Kubernetes-created Kyra Ingress Application Load Balancer.
+
+**Resolution:** The Kyra ALB was deleted through the AWS Management Console. Its network interfaces were subsequently released.
+
+**Learning:** Kubernetes-created AWS resources, such as load balancers, can outlive Terraform-managed EKS resources and prevent VPC deletion.
+
+### Issue 7: IAM permission limitations during cleanup
+
+**Problem:** The Terraform execution role did not have some diagnostic permissions, including:
+
+- `elasticloadbalancing:DescribeLoadBalancers`
+- `ec2:DescribeVpcPeeringConnections`
+
+**Learning:** Read-only diagnostic operations also require IAM permissions.
+
+---
+
+## 16. Infrastructure Destruction
+
+Terraform was also used to destroy the infrastructure when preparing for a fresh deployment.
+
+### Generate a destroy plan
+
+```bash
+terraform plan -destroy -out=destroy.tfplan
+```
+
+This generates a plan describing the resources Terraform intends to remove.
+
+### Review the destroy plan
+
+```bash
+terraform show destroy.tfplan
+```
+
+### Execute the destroy plan
+
+```bash
+terraform apply destroy.tfplan
+```
+
+### Verify Terraform state
+
+```bash
+terraform state list
+```
+
+The objective is to remove all Terraform-managed infrastructure resources while preserving the remote S3 backend.
+
+### Important cleanup considerations
+
+Terraform-managed resources are not necessarily the only resources created during an EKS deployment.
+
+For example:
+
+- Kubernetes Ingress can create AWS Application Load Balancers.
+- Load balancers can create Elastic Network Interfaces.
+- External controllers can provision AWS resources outside Terraform state.
+- ECR repositories and images are separate from the EKS Terraform infrastructure.
+- The EC2 instance hosting Jenkins and SonarQube is separate.
+- The Terraform S3 backend must be preserved.
+
+Before deleting a VPC, ensure that dependent resources such as load balancers, network interfaces, NAT Gateways, subnets, and other network attachments have been removed.
+
+**Current cleanup note:** The last observed cleanup operation was still waiting for AWS to complete deletion of the VPC. Confirm the final Terraform process and state before starting a new infrastructure deployment.
+
+---
+
+## 17. Cost Management
+
+The project was designed as a learning and portfolio project, so cost management was an important consideration.
+
+The following resources can incur AWS charges:
+
+| Resource | Cost consideration |
+|---|---|
+| EKS control plane | Cluster usage charges |
+| EC2 worker nodes | Instance running time |
+| NAT Gateway | Hourly and data-processing charges |
+| Elastic IP | Applicable public IPv4 charges |
+| Application Load Balancer | Hourly and usage charges |
+| EBS volumes | Allocated storage |
+| Data transfer | Applicable network transfer charges |
+
+### Cost optimization measures
+
+- Changed worker instance type from `t3.medium` to `t3.small`.
+- Used Terraform to destroy infrastructure when not needed.
+- Monitored resources created by Kubernetes controllers.
+- Kept the Terraform state backend separate from the infrastructure lifecycle.
+
+**Important:** Destroying EKS infrastructure does not automatically stop charges for unrelated EC2, ECR, S3, Jenkins, SonarQube, or other resources.
+
+---
+
+## 18. Security and Best Practices
+
+The following practices were applied or considered during the implementation:
+
+1. Avoid using the AWS root account for programmatic access.
+2. Use IAM roles for AWS authentication.
+3. Use a separate Terraform execution role.
+4. Store Terraform state remotely in S3.
+5. Enable state locking.
+6. Keep worker nodes in private subnets.
+7. Use IAM roles instead of hardcoded AWS credentials.
+8. Review Terraform plans before applying changes.
+9. Separate Terraform resources into logical configuration files.
+10. Use appropriate Kubernetes access policies.
+11. Avoid committing sensitive Terraform state or credentials to GitHub.
+12. Monitor AWS resources to avoid unnecessary costs.
+
+---
+
+## 19. Important Terraform Commands Reference
+
+| Command | Purpose |
+|---|---|
+| `terraform init` | Initialize Terraform |
+| `terraform fmt -recursive` | Format Terraform files |
+| `terraform validate` | Validate configuration |
+| `terraform plan` | Preview infrastructure changes |
+| `terraform plan -out=tfplan` | Save execution plan |
+| `terraform show tfplan` | Inspect saved plan |
+| `terraform apply` | Apply infrastructure changes |
+| `terraform apply tfplan` | Apply a saved plan |
+| `terraform output` | Display outputs |
+| `terraform state list` | List tracked resources |
+| `terraform state show RESOURCE` | Inspect a tracked resource |
+| `terraform plan -destroy` | Preview destruction |
+| `terraform apply destroy.tfplan` | Apply a saved destroy plan |
+| `terraform force-unlock LOCK_ID` | Release a confirmed stale lock |
+
+**Warning:** Never use `terraform force-unlock` until you have confirmed that the original Terraform operation is no longer running.
+
+---
+
+## 20. Final Outcome
+
+The Terraform phase established the infrastructure foundation for the Kyra DevOps project.
+
+The major achievements were:
+
+- Infrastructure provisioning through Terraform.
+- Remote state management using Amazon S3.
+- State locking through S3.
+- Custom multi-AZ VPC architecture.
+- Public and private subnet configuration.
+- Internet Gateway and NAT Gateway configuration.
+- Amazon EKS cluster provisioning.
+- Managed Kubernetes node group deployment.
+- IAM roles and permissions configuration.
+- EKS access management.
+- Kubernetes add-on configuration.
+- Terraform-based infrastructure lifecycle management.
+
+This infrastructure provides the foundation for the next stages of the Kyra project:
+
+1. Kubernetes application deployment.
+2. AWS Load Balancer Controller and Ingress.
+3. External Secrets Operator and AWS SSM integration.
+4. Argo CD GitOps deployment.
+5. Jenkins CI pipeline integration.
+6. Automated container image deployment to Amazon EKS.
+
+---
+
+## Project Repository
+
+**GitHub:** https://github.com/KuldeepSahoo917/Kyra
+
+**Terraform directory:** `EKS_TERRAFORM/`
+
+**AWS Region:** `ap-south-1`
+
+**EKS Cluster:** `kyra-eks`
+
+**Terraform Backend:** Amazon S3
+
+---
+
+*This document records the Terraform and EKS implementation performed during the Kyra DevOps project. Resource counts, instance types, and infrastructure status represent the configurations and results observed during the implementation; they should be checked against the latest Terraform configuration before a fresh deployment.*
