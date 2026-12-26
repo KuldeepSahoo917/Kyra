@@ -1976,3 +1976,827 @@ This infrastructure provides the foundation for the next stages of the Kyra proj
 ---
 
 *This document records the Terraform and EKS implementation performed during the Kyra DevOps project. Resource counts, instance types, and infrastructure status represent the configurations and results observed during the implementation; they should be checked against the latest Terraform configuration before a fresh deployment.*
+
+# Kyra – Kubernetes Setup & GitOps Deployment
+
+## 1. Overview
+
+This phase focuses on deploying and managing the Kyra application on Amazon Elastic Kubernetes Service (EKS).
+
+After provisioning the AWS infrastructure using Terraform, we configured Kubernetes, installed the required controllers, deployed the application, and integrated Argo CD for GitOps-based deployment management.
+
+The objective was to establish a production-style Kubernetes environment where application deployments are managed through Kubernetes manifests stored in GitHub.
+
+### Objectives
+
+- Connect to the Amazon EKS cluster using kubectl.
+- Configure Kubernetes namespaces and resources.
+- Install AWS Load Balancer Controller.
+- Configure application Ingress using an AWS Application Load Balancer.
+- Install External Secrets Operator.
+- Integrate AWS Systems Manager Parameter Store.
+- Deploy frontend and backend workloads.
+- Configure Kubernetes Services and ConfigMaps.
+- Install Argo CD for GitOps.
+- Connect Argo CD with the GitHub repository.
+- Manage application synchronization through Git.
+
+---
+
+## 2. Technology Stack
+
+| Technology | Purpose |
+|---|---|
+| Amazon EKS | Managed Kubernetes cluster |
+| Kubernetes | Container orchestration |
+| kubectl | Kubernetes CLI |
+| AWS Load Balancer Controller | AWS load balancer provisioning |
+| Application Load Balancer | External application access |
+| External Secrets Operator | Synchronize external secrets into Kubernetes |
+| AWS SSM Parameter Store | Secure application configuration |
+| Argo CD | GitOps continuous delivery |
+| GitHub | Source control and Kubernetes manifests |
+| Docker | Container images |
+
+---
+
+## 3. Kubernetes Cluster Access
+
+After creating the EKS cluster through Terraform, we configured kubectl to communicate with the cluster.
+
+### Update kubeconfig
+
+```bash
+aws eks update-kubeconfig \
+  --region ap-south-1 \
+  --name kyra-eks \
+  --profile kyra-terraform
+```
+
+This command updates the local kubeconfig file with the EKS cluster connection details.
+
+### Verify cluster connectivity
+
+```bash
+kubectl get nodes
+```
+
+Check cluster information:
+
+```bash
+kubectl cluster-info
+```
+
+Check system pods:
+
+```bash
+kubectl get pods -n kube-system
+```
+
+The worker nodes were successfully registered and reached the Ready state.
+
+---
+
+## 4. Kubernetes Namespace
+
+We created a dedicated namespace for the Kyra application.
+
+Namespace:
+
+`kyra`
+
+A separate namespace helps logically isolate application resources from Kubernetes system components and other workloads.
+
+Check namespaces:
+
+```bash
+kubectl get namespaces
+```
+
+Check Kyra resources:
+
+```bash
+kubectl get all -n kyra
+```
+
+---
+
+## 5. AWS Load Balancer Controller
+
+We installed the AWS Load Balancer Controller in the EKS cluster.
+
+The controller manages AWS Elastic Load Balancing resources based on Kubernetes Ingress and Service configurations.
+
+### Purpose
+
+- Automatically provision AWS Application Load Balancers.
+- Configure load balancer listeners and target groups.
+- Integrate Kubernetes Ingress with AWS networking.
+- Support internet-facing and internal load balancers.
+- Manage load balancer resources through Kubernetes manifests.
+
+### Installation details
+
+- Controller: AWS Load Balancer Controller
+- Version used: `v3.8.0`
+- Cluster: `kyra-eks`
+- VPC: Kyra custom VPC
+- Region: `ap-south-1`
+
+During installation, we encountered a VPC discovery issue.
+
+We resolved it by explicitly configuring the controller with the VPC ID:
+
+```text
+--aws-vpc-id=vpc-08cb46bb6ef263d53
+```
+
+This helped the controller identify the correct VPC.
+
+### Verify controller
+
+```bash
+kubectl get deployment -n kube-system
+```
+
+Check controller pods:
+
+```bash
+kubectl get pods -n kube-system | grep aws-load-balancer-controller
+```
+
+---
+
+## 6. Kubernetes Application Ingress
+
+We configured an Ingress resource to expose the Kyra application externally.
+
+The AWS Load Balancer Controller observed the Ingress configuration and provisioned an AWS Application Load Balancer.
+
+### Architecture
+
+```text
+                  Internet
+                     |
+                     |
+              Application ALB
+                     |
+                  Ingress
+                     |
+              Kubernetes Services
+                 /       \
+                /         \
+           Frontend      Backend
+              |              |
+          Frontend Pods   Backend Pods
+```
+
+### Ingress responsibilities
+
+- Provide external application access.
+- Route incoming traffic to Kubernetes Services.
+- Integrate with AWS Application Load Balancer.
+- Provide a centralized entry point for application traffic.
+
+The ALB was successfully provisioned through the AWS Load Balancer Controller.
+
+The generated ALB DNS was used to access the Kyra application.
+
+**Important:** The original ALB DNS belongs to the previous EKS deployment. A new ALB will receive a different DNS name after infrastructure recreation.
+
+---
+
+## 7. External Secrets Operator
+
+We installed External Secrets Operator (ESO) to integrate Kubernetes with AWS Systems Manager Parameter Store.
+
+Instead of storing application credentials directly inside Kubernetes manifests, ESO retrieves secret values from an external secret-management system.
+
+### Why External Secrets Operator?
+
+- Avoid hardcoding sensitive credentials in GitHub.
+- Retrieve secrets from external secret stores.
+- Synchronize external values into Kubernetes Secrets.
+- Separate application configuration from deployment manifests.
+- Simplify secret rotation and management.
+
+### Secret management architecture
+
+```text
+          AWS SSM Parameter Store
+                    |
+                    |
+          External Secrets Operator
+                    |
+                    |
+             SecretStore
+                    |
+                    |
+             ExternalSecret
+                    |
+                    |
+          Kubernetes Secret
+                    |
+                    |
+             Backend Pods
+```
+
+### AWS SSM Parameter Store
+
+We used the following parameter path:
+
+```text
+/kyra/prod/
+```
+
+The application configuration included:
+
+- `NODE_ENV`
+- `PORT`
+- `MONGO_URI`
+- `JWT_SECRET`
+- `JWT_EXPIRE`
+- Cloudinary configuration
+- `CLIENT_URL`
+
+These values were maintained in AWS SSM Parameter Store.
+
+### SecretStore
+
+We configured a Kubernetes SecretStore named:
+
+`kyra-ssm-store`
+
+It defines the connection between External Secrets Operator and AWS Systems Manager Parameter Store.
+
+### ExternalSecret
+
+We created an ExternalSecret named:
+
+`kyra-backend-secrets`
+
+It retrieves the required application secrets from AWS SSM and synchronizes them into a Kubernetes Secret.
+
+### Verification
+
+Check SecretStore:
+
+```bash
+kubectl get secretstore -n kyra
+```
+
+Check ExternalSecret:
+
+```bash
+kubectl get externalsecret -n kyra
+```
+
+Describe ExternalSecret:
+
+```bash
+kubectl describe externalsecret kyra-backend-secrets -n kyra
+```
+
+The ExternalSecret successfully synchronized the configured secret values.
+
+---
+
+## 8. Kyra Kubernetes Application Deployment
+
+We deployed the Kyra application using Kubernetes manifests maintained in the GitHub repository.
+
+The application consists of:
+
+- React frontend.
+- Node.js and Express backend.
+- Socket.IO communication.
+- MongoDB database integration.
+
+### Application architecture
+
+```text
+                 Internet
+                    |
+                    |
+              AWS Application ALB
+                    |
+                 Ingress
+                    |
+             Kubernetes Services
+                /         \
+               /           \
+          Frontend        Backend
+          Service         Service
+             |               |
+         Frontend Pods    Backend Pods
+                             |
+                             |
+                        MongoDB
+```
+
+### Frontend Deployment
+
+The frontend runs as a Kubernetes Deployment.
+
+Responsibilities:
+
+- Serve the React application.
+- Handle user-facing requests.
+- Communicate with the backend API.
+- Provide the application interface.
+
+### Backend Deployment
+
+The backend runs as a Kubernetes Deployment.
+
+Responsibilities:
+
+- Handle application APIs.
+- Manage authentication.
+- Handle Socket.IO communication.
+- Connect to MongoDB.
+- Read application secrets from Kubernetes.
+
+### Replica configuration
+
+The previously deployed frontend and backend each used two replicas.
+
+This provides multiple application instances for availability and workload distribution.
+
+Verify deployments:
+
+```bash
+kubectl get deployments -n kyra
+```
+
+Verify pods:
+
+```bash
+kubectl get pods -n kyra
+```
+
+Verify services:
+
+```bash
+kubectl get services -n kyra
+```
+
+---
+
+## 9. Kubernetes ConfigMap
+
+We configured a ConfigMap to store non-sensitive application configuration.
+
+ConfigMap:
+
+`kyra-config`
+
+One important configuration was:
+
+`CLIENT_URL`
+
+It was configured with the generated application ALB DNS.
+
+The frontend/backend application configuration can therefore be updated without hardcoding environment-specific values into the application image.
+
+### Important distinction
+
+| ConfigMap | Kubernetes Secret |
+|---|---|
+| Stores non-sensitive configuration | Stores sensitive configuration |
+| Example: application URL | Example: JWT secret |
+| Managed through ConfigMap manifests | Synchronized through External Secrets Operator |
+
+The ALB DNS value must be updated after a fresh deployment because the new ALB receives a different DNS name.
+
+---
+
+## 10. Argo CD Installation
+
+We installed Argo CD inside the EKS cluster.
+
+Argo CD is a GitOps continuous delivery tool for Kubernetes.
+
+It continuously monitors the desired application configuration stored in Git and compares it with the actual Kubernetes cluster state.
+
+### Installation details
+
+| Configuration | Value |
+|---|---|
+| Tool | Argo CD |
+| Version | `v3.6.7` |
+| Namespace | `argocd` |
+| Cluster | `kyra-eks` |
+| Application repository | GitHub |
+| Repository branch | `main` |
+
+### Why Argo CD?
+
+Without GitOps, Kubernetes resources may be deployed manually using kubectl.
+
+With Argo CD:
+
+- Git becomes the source of truth.
+- Kubernetes manifests are stored in GitHub.
+- Argo CD monitors repository changes.
+- Application synchronization can be managed centrally.
+- Configuration drift can be identified.
+- Rollback and deployment history become easier to manage.
+
+### Argo CD architecture
+
+```text
+                GitHub Repository
+                        |
+                        |
+                   Git Changes
+                        |
+                        |
+                     Argo CD
+                        |
+                        |
+                 Desired State
+                        |
+                        |
+                Kubernetes Cluster
+                        |
+                        |
+                Kyra Application
+```
+
+### Argo CD installation location
+
+Argo CD was installed inside Kubernetes, in the `argocd` namespace.
+
+It runs as Kubernetes workloads, including:
+
+- Application Controller.
+- Applicationset Controller.
+- API Server.
+- Repository Server.
+- Redis.
+- Notifications Controller.
+- Dex Server.
+
+Verify Argo CD:
+
+```bash
+kubectl get pods -n argocd
+```
+
+Check services:
+
+```bash
+kubectl get services -n argocd
+```
+
+---
+
+## 11. Argo CD UI Access
+
+We accessed the Argo CD UI using Kubernetes port forwarding.
+
+Command:
+
+```bash
+kubectl port-forward svc/argocd-server \
+  -n argocd 8082:443 \
+  --address 0.0.0.0
+```
+
+The UI was accessed using:
+
+```text
+https://<EC2-PUBLIC-IP>:8082
+```
+
+Port `8082` was selected because Jenkins was already using port `8080`.
+
+The port-forward process must remain running while accessing the UI through this method.
+
+---
+
+## 12. Argo CD Application Configuration
+
+We created an Argo CD application named:
+
+`kyra`
+
+### Application configuration
+
+| Configuration | Value |
+|---|---|
+| Application name | `kyra` |
+| Project | `default` |
+| Repository | `https://github.com/KuldeepSahoo917/Kyra.git` |
+| Branch | `main` |
+| Manifest path | `K8S` |
+| Destination cluster | `https://kubernetes.default.svc` |
+| Destination namespace | `kyra` |
+| Sync policy | Manual |
+
+### Repository structure
+
+The Kubernetes manifests are maintained in:
+
+```text
+Kyra/
+│
+└── K8S/
+    ├── backend.yaml
+    ├── frontend.yaml
+    ├── configmap.yaml
+    ├── ingress.yaml
+    ├── secretstore.yaml
+    └── external-secret.yaml
+```
+
+Argo CD monitors the `K8S` directory for the desired application state.
+
+### Manual synchronization
+
+We initially configured the application with manual synchronization.
+
+This means Argo CD detects differences between Git and the Kubernetes cluster, but deployment changes require an explicit synchronization action.
+
+---
+
+## 13. Argo CD Application Health and Sync Status
+
+Argo CD provides two important application status indicators.
+
+### Sync Status
+
+Sync status indicates whether the live Kubernetes resources match the desired configuration in Git.
+
+Possible states include:
+
+- Synced
+- OutOfSync
+- Unknown
+
+### Health Status
+
+Health status indicates the operational health of Kubernetes resources.
+
+Possible states include:
+
+- Healthy
+- Progressing
+- Degraded
+- Suspended
+- Missing
+- Unknown
+
+During implementation, the Kyra application reached Healthy status but was initially OutOfSync because the ConfigMap contained a different CLIENT_URL value.
+
+We corrected the GitHub manifest to match the intended application configuration.
+
+This demonstrated how Argo CD detects configuration drift.
+
+---
+
+## 14. GitOps Workflow
+
+The Kyra deployment follows a GitOps-oriented workflow.
+
+```text
+              Developer
+                  |
+                  |
+             Code Changes
+                  |
+                  |
+             GitHub Repo
+                  |
+                  |
+               Argo CD
+                  |
+                  |
+          Kubernetes Manifests
+                  |
+                  |
+            EKS Kubernetes
+                  |
+                  |
+             Kyra Pods
+```
+
+### Workflow
+
+1. Application and Kubernetes configuration are maintained in GitHub.
+2. Changes are committed and pushed to the repository.
+3. Argo CD monitors the configured repository and path.
+4. Argo CD detects differences between Git and the live cluster.
+5. The application is synchronized when approved.
+6. Kubernetes applies the desired configuration.
+7. Argo CD reports application health and synchronization status.
+
+---
+
+## 15. Troubleshooting and Issues Resolved
+
+### Issue 1: AWS Load Balancer Controller VPC discovery
+
+**Problem:** The controller could not correctly identify the VPC.
+
+**Resolution:** Explicitly configured the controller with the VPC ID.
+
+**Learning:** AWS controllers require correct network discovery and IAM configuration.
+
+### Issue 2: External Secrets synchronization
+
+**Problem:** Kubernetes needed access to secrets stored in AWS SSM.
+
+**Resolution:** Configured the SecretStore and ExternalSecret integration.
+
+**Learning:** External Secrets Operator separates secret storage from Kubernetes deployment configuration.
+
+### Issue 3: Argo CD pod initialization
+
+**Problem:** Some Argo CD pods initially remained Pending during installation.
+
+**Resolution:** Investigated Kubernetes pod status and resource availability. The Argo CD components eventually reached Running and Ready states.
+
+**Learning:** Kubernetes controllers and pods depend on available cluster resources and correctly configured dependencies.
+
+### Issue 4: Argo CD server secret key
+
+**Problem:** The Argo CD server encountered an issue involving `server.secretkey`.
+
+**Resolution:** Investigated and corrected the required Argo CD secret configuration.
+
+**Learning:** Argo CD components depend on their required Kubernetes Secrets and configuration.
+
+### Issue 5: Argo CD OutOfSync status
+
+**Problem:** The application was Healthy but OutOfSync.
+
+**Resolution:** Corrected the ConfigMap value in Git to match the intended live configuration.
+
+**Learning:** A healthy application can still be OutOfSync if its live configuration differs from Git.
+
+### Issue 6: Port conflict
+
+**Problem:** Port `8080` was already occupied by Jenkins.
+
+**Resolution:** Used port `8082` for Argo CD port forwarding.
+
+**Learning:** Different services running on the same host must use distinct host ports.
+
+---
+
+## 16. Verification Commands
+
+### Cluster verification
+
+```bash
+kubectl get nodes
+kubectl get namespaces
+kubectl cluster-info
+```
+
+### Kyra application verification
+
+```bash
+kubectl get all -n kyra
+kubectl get pods -n kyra
+kubectl get ingress -n kyra
+kubectl get configmap -n kyra
+```
+
+### External Secrets verification
+
+```bash
+kubectl get secretstore -n kyra
+kubectl get externalsecret -n kyra
+```
+
+### Argo CD verification
+
+```bash
+kubectl get pods -n argocd
+kubectl get services -n argocd
+```
+
+### Controller verification
+
+```bash
+kubectl get pods -n kube-system
+```
+
+---
+
+## 17. Security Best Practices
+
+The following security practices were implemented or considered:
+
+1. Store application secrets in AWS SSM Parameter Store.
+2. Avoid committing sensitive values to GitHub.
+3. Use External Secrets Operator to synchronize external secrets.
+4. Use IAM roles for AWS service access.
+5. Keep Kubernetes worker nodes in private subnets.
+6. Use Kubernetes namespaces for resource isolation.
+7. Keep application configuration separate from container images.
+8. Use Git as the desired-state source for Kubernetes resources.
+9. Review application configuration changes before synchronization.
+10. Avoid exposing internal Kubernetes services unnecessarily.
+
+---
+
+## 18. Final Outcome
+
+The Kubernetes and GitOps phase established the application deployment environment for Kyra.
+
+Major achievements:
+
+- Connected to Amazon EKS using kubectl.
+- Configured the Kyra application namespace.
+- Installed AWS Load Balancer Controller.
+- Provisioned an AWS Application Load Balancer through Kubernetes Ingress.
+- Installed External Secrets Operator.
+- Integrated AWS SSM Parameter Store.
+- Deployed frontend and backend workloads.
+- Configured Kubernetes Services and ConfigMaps.
+- Installed Argo CD inside EKS.
+- Connected Argo CD to GitHub.
+- Created the Kyra Argo CD application.
+- Verified application health and synchronization behavior.
+- Established a GitOps-based deployment workflow.
+
+---
+
+## 19. Next Phase
+
+The next phase focuses on **CI/CD Pipeline Automation using Jenkins**.
+
+Planned workflow:
+
+1. Developer pushes code to GitHub.
+2. Jenkins detects repository changes.
+3. Jenkins checks out the application source code.
+4. SonarQube performs static code analysis.
+5. Quality Gate validates code quality.
+6. Docker builds frontend and backend images.
+7. Trivy scans container images for vulnerabilities.
+8. Jenkins pushes approved images to Amazon ECR.
+9. Jenkins updates Kubernetes image tags in GitHub.
+10. Argo CD detects the manifest changes.
+11. Argo CD synchronizes the updated application to EKS.
+
+### CI/CD architecture
+
+```text
+                 Developer
+                     |
+                     |
+                   GitHub
+                     |
+                     |
+                   Jenkins
+                     |
+          -------------------------
+          |           |           |
+       SonarQube    Docker      Trivy
+          |         Build        |
+          |           |           |
+          -------------------------
+                     |
+                     |
+                Amazon ECR
+                     |
+                     |
+              Update K8S Manifests
+                     |
+                     |
+                   GitHub
+                     |
+                     |
+                  Argo CD
+                     |
+                     |
+                 Amazon EKS
+                     |
+                     |
+                Kyra Application
+```
+
+---
+
+## Project Repository
+
+**GitHub:** https://github.com/KuldeepSahoo917/Kyra
+
+**Kubernetes manifests:** `K8S/`
+
+**AWS Region:** `ap-south-1`
+
+**EKS Cluster:** `kyra-eks`
+
+**GitOps Tool:** Argo CD
+
+**Secrets Management:** External Secrets Operator + AWS SSM Parameter Store
+
+---
+
+*This README documents the Kubernetes and GitOps implementation performed during the Kyra DevOps project. The previous EKS environment was subsequently selected for Terraform destruction and recreation. The recorded ALB DNS, VPC ID, and cluster resources refer to that earlier deployment and must be refreshed after rebuilding the infrastructure.*
