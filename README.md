@@ -2800,3 +2800,304 @@ Planned workflow:
 ---
 
 *This README documents the Kubernetes and GitOps implementation performed during the Kyra DevOps project. The previous EKS environment was subsequently selected for Terraform destruction and recreation. The recorded ALB DNS, VPC ID, and cluster resources refer to that earlier deployment and must be refreshed after rebuilding the infrastructure.*
+
+## 20. Detailed Kubernetes Architecture
+
+The Kyra application uses a multi-tier Kubernetes architecture deployed on Amazon EKS.
+
+### Component responsibilities
+
+| Component | Responsibility |
+|---|---|
+| AWS ALB | External HTTP/HTTPS traffic entry point |
+| AWS Load Balancer Controller | Provisions and manages AWS load balancers |
+| Kubernetes Ingress | Defines external routing rules |
+| Frontend Service | Routes traffic to frontend pods |
+| Backend Service | Routes API traffic to backend pods |
+| Frontend Deployment | Manages frontend replicas |
+| Backend Deployment | Manages backend replicas |
+| External Secrets Operator | Retrieves external application secrets |
+| ConfigMap | Stores non-sensitive configuration |
+| Argo CD | Maintains GitOps deployment synchronization |
+
+### Request flow
+
+1. A user accesses the Kyra application through the ALB DNS.
+2. The ALB receives the incoming request.
+3. The ALB forwards traffic according to the Ingress routing rules.
+4. Kubernetes Services select the appropriate application pods.
+5. Frontend and backend pods process the requests.
+6. Backend pods communicate with MongoDB and other required services.
+
+---
+
+## 21. Kubernetes Resource Management
+
+The application uses several Kubernetes resource types.
+
+### Deployment
+
+Deployments manage the desired number of application pod replicas.
+
+The Kyra frontend and backend were configured with two replicas each.
+
+### Service
+
+Services provide stable networking endpoints for application pods.
+
+They prevent clients from depending on individual pod IP addresses.
+
+### Ingress
+
+Ingress defines external HTTP routing rules and integrates with the AWS Load Balancer Controller.
+
+### ConfigMap
+
+ConfigMaps store non-sensitive application configuration such as the frontend/backend application URL.
+
+### Secret
+
+Kubernetes Secrets provide sensitive configuration to application containers.
+
+In this project, the backend Secret was synchronized through External Secrets Operator.
+
+---
+
+## 22. External Secrets Authentication and Data Flow
+
+External Secrets Operator integrates Kubernetes with AWS Systems Manager Parameter Store.
+
+### Data flow
+
+1. External Secrets Operator runs inside the EKS cluster.
+2. SecretStore defines the external secret provider.
+3. The operator authenticates with AWS using the configured IAM authentication mechanism.
+4. ExternalSecret specifies which parameters should be retrieved.
+5. ESO fetches the configured values from AWS SSM.
+6. ESO creates or updates the target Kubernetes Secret.
+7. Backend pods consume the synchronized Secret.
+
+### Important security considerations
+
+- Never commit secret values to GitHub.
+- Avoid displaying secret contents in terminal output.
+- Use IAM roles with minimum required permissions.
+- Keep external secret configuration separate from actual secret values.
+- Verify synchronization status without exposing credentials.
+
+---
+
+## 23. GitOps Reconciliation Process
+
+Argo CD follows a reconciliation model.
+
+It continuously compares:
+
+- Desired state: Kubernetes manifests stored in GitHub.
+- Actual state: Resources currently running inside Kubernetes.
+
+### Reconciliation workflow
+
+1. Argo CD monitors the configured Git repository.
+2. It retrieves the Kubernetes manifests.
+3. It compares the manifests with live cluster resources.
+4. It identifies configuration differences.
+5. It reports the Sync and Health status.
+6. An authorized synchronization operation applies the desired state.
+
+### Important terminology
+
+| Term | Meaning |
+|---|---|
+| Desired State | Configuration defined in Git |
+| Live State | Current configuration in Kubernetes |
+| Synced | Git and cluster configurations match |
+| OutOfSync | Git and cluster configurations differ |
+| Healthy | Application resources are operational |
+| Degraded | One or more resources are unhealthy |
+| Reconciliation | Process of comparing and aligning desired and actual states |
+
+---
+
+## 24. Application Deployment and Rollback
+
+Kubernetes Deployments support rolling updates when the container image or deployment specification changes.
+
+### Deployment update workflow
+
+1. Update the desired image tag in the Kubernetes manifest.
+2. Commit and push the changes to GitHub.
+3. Argo CD detects the manifest change.
+4. Synchronize the application.
+5. Kubernetes performs the Deployment update.
+6. Verify the new pods and application health.
+
+### Useful commands
+
+Check rollout status:
+
+```bash
+kubectl rollout status deployment/kyra-frontend -n kyra
+```
+
+Check backend rollout:
+
+```bash
+kubectl rollout status deployment/kyra-backend -n kyra
+```
+
+View rollout history:
+
+```bash
+kubectl rollout history deployment/kyra-backend -n kyra
+```
+
+Rollback to the previous revision:
+
+```bash
+kubectl rollout undo deployment/kyra-backend -n kyra
+```
+
+**GitOps consideration:** When Argo CD manages a resource, make the corresponding rollback change in Git as well. Otherwise, Argo CD may reconcile the resource back to the Git-defined state.
+
+---
+
+## 25. High Availability and Scalability
+
+The Kyra application was configured with multiple replicas for frontend and backend workloads.
+
+### Availability considerations
+
+- Multiple replicas reduce dependency on a single pod.
+- Kubernetes Services distribute traffic across available endpoints.
+- EKS worker nodes operate across multiple Availability Zones.
+- AWS ALB provides an external entry point.
+- Kubernetes Deployments manage pod replacement.
+
+### Future improvements
+
+- Configure Horizontal Pod Autoscaler.
+- Configure resource requests and limits.
+- Add pod anti-affinity rules.
+- Add Pod Disruption Budgets.
+- Verify replica distribution across Availability Zones.
+- Configure appropriate health probes.
+- Implement Cluster Autoscaler or Karpenter if required.
+
+Note: Multiple replicas alone do not guarantee high availability. Node distribution, health checks, resource capacity and failure handling must also be configured.
+
+---
+
+## 26. Kubernetes Troubleshooting Reference
+
+### Pod troubleshooting
+
+```bash
+kubectl get pods -n kyra
+kubectl describe pod POD_NAME -n kyra
+kubectl logs POD_NAME -n kyra
+kubectl logs POD_NAME -n kyra --previous
+```
+
+### Deployment troubleshooting
+
+```bash
+kubectl get deployments -n kyra
+kubectl describe deployment kyra-backend -n kyra
+kubectl rollout status deployment/kyra-backend -n kyra
+```
+
+### Service troubleshooting
+
+```bash
+kubectl get services -n kyra
+kubectl get endpoints -n kyra
+kubectl get endpointslices -n kyra
+```
+
+### Ingress troubleshooting
+
+```bash
+kubectl get ingress -n kyra
+kubectl describe ingress -n kyra
+```
+
+### External Secrets troubleshooting
+
+```bash
+kubectl get secretstore -n kyra
+kubectl get externalsecret -n kyra
+kubectl describe externalsecret kyra-backend-secrets -n kyra
+```
+
+### Argo CD troubleshooting
+
+```bash
+kubectl get pods -n argocd
+kubectl get applications -n argocd
+kubectl describe application kyra -n argocd
+```
+
+---
+
+## 27. Kubernetes Resource Cleanup
+
+Kubernetes resources that provision AWS infrastructure should be deleted carefully.
+
+Examples include:
+
+- Ingress resources.
+- LoadBalancer-type Services.
+- AWS Application Load Balancers.
+- Target Groups.
+- Associated Network Interfaces.
+
+### Important cleanup sequence
+
+1. Remove or delete application Ingress resources.
+2. Allow the AWS Load Balancer Controller to clean up the associated ALB.
+3. Verify the ALB and its network interfaces are deleted.
+4. Remove application Deployments and Services.
+5. Remove ExternalSecret and SecretStore resources.
+6. Remove Argo CD resources.
+7. Proceed with EKS and VPC infrastructure destruction through Terraform.
+
+Avoid deleting Kubernetes-created network interfaces manually unless there is a verified orphaned resource and a safe recovery procedure.
+
+---
+
+## 28. Limitations and Future Improvements
+
+The following improvements can strengthen the Kyra Kubernetes environment:
+
+- Enable HTTPS using AWS Certificate Manager.
+- Configure a custom domain.
+- Enable automated Argo CD synchronization after validating the GitOps workflow.
+- Configure Kubernetes resource requests and limits.
+- Implement Horizontal Pod Autoscaling.
+- Add readiness, liveness and startup probes.
+- Configure pod anti-affinity.
+- Implement centralized logging and monitoring.
+- Add Kubernetes Network Policies.
+- Improve IAM permissions using least-privilege policies.
+- Configure disaster recovery and backup strategies.
+- Integrate automated rollback and deployment verification.
+
+These are improvement opportunities, not claims that the features have already been implemented.
+
+---
+
+## 29. Important Project Learning Outcomes
+
+Through this phase, the following practical concepts were implemented and explored:
+
+1. Deploying applications on Amazon EKS.
+2. Managing Kubernetes workloads through Deployments.
+3. Exposing applications using Services and Ingress.
+4. Integrating AWS Load Balancer Controller with Kubernetes.
+5. Managing application secrets using External Secrets Operator.
+6. Integrating AWS SSM Parameter Store with Kubernetes.
+7. Implementing GitOps using Argo CD.
+8. Understanding desired-state and live-state reconciliation.
+9. Troubleshooting Kubernetes pods and controllers.
+10. Managing Kubernetes resources during cloud infrastructure cleanup.
